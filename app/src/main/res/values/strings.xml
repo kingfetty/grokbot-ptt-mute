@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">GrokBot PTT Mute</string>
+    <string name="a11y_description">Push-to-talk for Grok Bot voice chat. While you hold the chosen trigger (a volume key, the on-screen PTT button, or the power key via Shizuku) this service presses Grok Bot\'s on-screen \"Unmute\" control, and presses \"Mute\" when you let go.\n\nTo do that it watches which app is in front, reads the on-screen controls of the Grok Bot app (ai.x.grok.bot) only, intercepts the chosen volume key only while Grok Bot\'s voice chat is on screen, and draws an optional floating button. It does not read other apps\' content, record audio, log keystrokes, or send any data off your device.</string>
+    <string name="channel_name">PTT status</string>
+    <string name="channel_desc">Persistent, silent notification showing push-to-talk state.</string>
+</resources>
