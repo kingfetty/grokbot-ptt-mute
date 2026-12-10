@@ -55,7 +55,14 @@ class PttAccessibilityService : AccessibilityService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var overlay: OverlayController? = null
 
-    private var consumingKey: Int? = null
+    // Cached from accessibility events so onKeyEvent can answer instantly (the system only waits
+    // ~500 ms for a verdict; slower or `false` answers let the key through to the volume UI).
+    @Volatile private var cachedGrokFg = false
+    @Volatile private var cachedVoice = false
+    @Volatile private var lastVoiceSeenAt = 0L
+    private val capturedKeys = HashSet<Int>()
+    private var repeatCount = 0
+    private var volumeGuard: VolumeGuard? = null
     private var talkSource: Source? = null
     private var talking = false
     private var releasePending = false
@@ -90,6 +97,7 @@ class PttAccessibilityService : AccessibilityService() {
         PttPrefs.init(this)
         instance = this
         overlay = OverlayController(this)
+        volumeGuard = VolumeGuard(this)
         // Exported on purpose so `adb shell am broadcast -a com.kingfetty.grokptt.action.DUMP_UI` works.
         // It only writes a UI dump into this app's own files dir.
         ContextCompat.registerReceiver(this, dumpReceiver, IntentFilter(ACTION_DUMP_UI), ContextCompat.RECEIVER_EXPORTED)
@@ -112,6 +120,8 @@ class PttAccessibilityService : AccessibilityService() {
         try { unregisterReceiver(dumpReceiver) } catch (_: Exception) {}
         overlay?.remove()
         overlay = null
+        volumeGuard?.shutdown()
+        volumeGuard = null
         PttState.update { it.copy(serviceConnected = false, voiceDetected = false, talking = false, grokForeground = false) }
         PowerKeyMonitor.sync(this)
         PttLog.i("Accessibility service destroyed")
@@ -122,13 +132,17 @@ class PttAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
-            event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
-        ) {
-            updateOverlayVisibility()
+        val type = event.eventType
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || type == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            // Window switches must reach the key cache immediately.
+            if (event.packageName?.toString() != GrokUi.GROK_PACKAGE && type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                cachedGrokFg = false
+            }
+            handler.post { refreshState() }
+            return
         }
-        // Coalesce frequent content-change events into one refresh every ~250 ms.
-        if (!refreshPending) {
+        // Coalesce frequent content changes (Grok only) into one refresh every ~250 ms.
+        if (event.packageName?.toString() == GrokUi.GROK_PACKAGE && !refreshPending) {
             refreshPending = true
             handler.postDelayed({ refreshPending = false; refreshState() }, 250)
         }
@@ -136,37 +150,62 @@ class PttAccessibilityService : AccessibilityService() {
 
     // ---------------------------------------------------------------- keys
 
+    /**
+     * Must answer instantly from cached state. The decision made on ACTION_DOWN is remembered per
+     * keycode so every repeat and the matching ACTION_UP are consumed too, whatever changed since.
+     * All real work (clicking, logging) is posted to the handler.
+     */
     override fun onKeyEvent(event: KeyEvent): Boolean {
         val code = event.keyCode
         if (code == KeyEvent.KEYCODE_POWER) {
-            // Per AOSP (PhoneWindowManager clears ACTION_PASS_TO_USER for POWER, and
-            // AccessibilityInputFilter skips such events) this should never arrive. Log it if it does.
-            PttLog.w("Unexpected: KEYCODE_POWER reached onKeyEvent (action=${event.action}). Please report!")
+            handler.post { PttLog.w("Unexpected: KEYCODE_POWER reached onKeyEvent (action=${event.action}). Please report!") }
             return false
         }
         if (code != KeyEvent.KEYCODE_VOLUME_UP && code != KeyEvent.KEYCODE_VOLUME_DOWN) return false
         val s = PttPrefs.current
         when (event.action) {
             KeyEvent.ACTION_DOWN -> {
-                if (consumingKey == code) return true // auto-repeat while held
-                if (event.repeatCount > 0 || consumingKey != null) return false
-                if (!s.enabled || !s.volumeActive() || !s.keyChoice.matches(code)) return false
-                if (!isGrokForeground()) return false
-                if (!GrokUi.isVoiceScreen(grokRoots(), s)) return false
-                consumingKey = code
-                startTalking(Source.VOLUME)
+                if (code in capturedKeys) { // auto-repeat (or duplicate DOWN) of a captured key
+                    repeatCount++
+                    return true
+                }
+                val wanted = s.enabled && s.volumeActive() && s.keyChoice.matches(code)
+                if (!wanted) return false
+                val voice = cachedVoice || (cachedGrokFg && SystemClock.uptimeMillis() - lastVoiceSeenAt < 2000)
+                if (!voice) {
+                    handler.post { PttLog.i("Volume key ${KeyEvent.keyCodeToString(code)} NOT consumed: Grok voice UI not detected (fg=$cachedGrokFg)") }
+                    return false
+                }
+                capturedKeys.add(code)
+                repeatCount = 0
+                handler.post { onVolumeKeyDown(code) }
                 return true
             }
             KeyEvent.ACTION_UP -> {
-                if (consumingKey == code) {
-                    consumingKey = null
-                    stopTalking()
+                if (capturedKeys.remove(code)) {
+                    handler.post { onVolumeKeyUp(code) }
                     return true
                 }
                 return false
             }
         }
         return false
+    }
+
+    private fun onVolumeKeyDown(code: Int) {
+        val s = PttPrefs.current
+        PttLog.i("Volume key ${KeyEvent.keyCodeToString(code)} DOWN consumed -> talk")
+        if (s.lockVolume) volumeGuard?.begin("key down")
+        startTalking(Source.VOLUME)
+    }
+
+    private fun onVolumeKeyUp(code: Int) {
+        PttLog.i("Volume key ${KeyEvent.keyCodeToString(code)} UP consumed -> mute (held; $repeatCount repeat(s) consumed)")
+        stopTalking()
+        if (PttPrefs.current.lockVolume) {
+            // Let the release delay + mute click finish, then verify volumes.
+            handler.postDelayed({ volumeGuard?.end() }, PttPrefs.current.releaseDelayMs.coerceAtLeast(0) + 50)
+        }
     }
 
     /** Called on the main thread by [PowerKeyMonitor] for each KEY_POWER DOWN/UP seen by getevent. */
@@ -381,6 +420,9 @@ class PttAccessibilityService : AccessibilityService() {
         val fg = isGrokForeground()
         val voice = GrokUi.isVoiceScreen(roots, s)
         val mute = if (voice) GrokUi.inferMuteState(roots, s) else MuteState.UNKNOWN
+        cachedGrokFg = fg
+        cachedVoice = voice
+        if (voice) lastVoiceSeenAt = SystemClock.uptimeMillis()
         PttState.update { it.copy(grokForeground = fg, voiceDetected = voice, muteState = mute) }
         updateOverlayVisibility(fg)
     }

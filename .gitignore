@@ -12,3 +12,8 @@ captures/
 *.jks
 # dist/ holds the built APK; keep binaries out of git
 /dist/
+# Binary wrapper jar is fetched by scripts/fetch-gradle-wrapper.sh
+gradle/wrapper/gradle-wrapper.jar
+*.apk
+*.aab
+*.log

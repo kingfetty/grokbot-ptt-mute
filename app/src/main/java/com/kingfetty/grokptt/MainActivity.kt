@@ -170,6 +170,7 @@ private fun MainScreen(a11yEnabled: Boolean) {
             }
             if (s.volumeActive()) {
                 Text("Volume key", style = MaterialTheme.typography.labelLarge)
+                ToggleRow("Lock volume while PTT is held", s.lockVolume) { v -> PttPrefs.update { it.copy(lockVolume = v) } }
                 KeyChoice.entries.forEach { k ->
                     RadioRow(k.label, s.keyChoice == k) { PttPrefs.update { it.copy(keyChoice = k) } }
                 }

@@ -46,6 +46,7 @@ data class PttSettings(
     val overlayEnabled: Boolean = false,
     val overlayOnlyInGrok: Boolean = true,
     val haptics: Boolean = true,
+    val lockVolume: Boolean = true,
     val overlayX: Int = 40,
     val overlayY: Int = 600,
 ) {
@@ -103,6 +104,7 @@ object PttPrefs {
             overlayEnabled = prefs.getBoolean("overlayEnabled", d.overlayEnabled),
             overlayOnlyInGrok = prefs.getBoolean("overlayOnlyInGrok", d.overlayOnlyInGrok),
             haptics = prefs.getBoolean("haptics", d.haptics),
+            lockVolume = prefs.getBoolean("lockVolume", d.lockVolume),
             overlayX = prefs.getInt("overlayX", d.overlayX),
             overlayY = prefs.getInt("overlayY", d.overlayY),
         )
@@ -128,6 +130,7 @@ object PttPrefs {
         putBoolean("overlayEnabled", s.overlayEnabled)
         putBoolean("overlayOnlyInGrok", s.overlayOnlyInGrok)
         putBoolean("haptics", s.haptics)
+        putBoolean("lockVolume", s.lockVolume)
         putInt("overlayX", s.overlayX)
         putInt("overlayY", s.overlayY)
     }
